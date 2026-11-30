@@ -94,7 +94,8 @@
     <div id="hud-help" class="hud-window">
         <div class="hud-header" onmousedown="startDrag(event, 'hud-help')">Controls</div>
         <div class="hud-content" style="font-size: 12px; flex-direction: column; color: #ccc;">
-            • <kbd>Shift + Drag</kbd>: Move Layer Sync<br>
+            • <kbd>B + Drag</kbd>: Move Background Only<br>
+            • <kbd>Shift + Drag</kbd>: Move Nodes/Mask Layer<br>
             • <kbd>Space + Drag</kbd>: Pan View<br>
             • <kbd>Scroll</kbd>: Zoom<br>
             • <kbd>Ctrl + Z</kbd>: Undo<br>
@@ -123,9 +124,12 @@
 
     let bgImage = null, pathData = { Nodes: [] };
     let bgOffsetX = 0, bgOffsetY = 0;
+    // The image has its own offset so it can be aligned independently of path nodes.
+    let imageOffsetX = 0, imageOffsetY = 0;
     let currentTool = "edit_path_select", activeColor = "#00FF00", brushSize = 15;
     let scale = 1, viewX = 0, viewY = 0, spacePressed = false;
-    let isDrawing = false, isPanning = false, isBoxSelecting = false, isMovingLayer = false, isDraggingNodes = false;
+    let isDrawing = false, isPanning = false, isBoxSelecting = false, isMovingLayer = false, isMovingBackground = false, isDraggingNodes = false;
+    let backgroundKeyPressed = false;
     let panStartX, panStartY, boxStartX, boxStartY, dragOriginWorld = {x:0, y:0}, currentMousePos = {x:0, y:0};
     let selectedPoints = [], historyStack = [];
 
@@ -153,7 +157,7 @@
     };
 
     function saveState() {
-        historyStack.push({ path: JSON.stringify(pathData), mask: maskCanvas.toDataURL(), bgX: bgOffsetX, bgY: bgOffsetY });
+        historyStack.push({ path: JSON.stringify(pathData), mask: maskCanvas.toDataURL(), bgX: bgOffsetX, bgY: bgOffsetY, imageX: imageOffsetX, imageY: imageOffsetY });
         if (historyStack.length > 50) historyStack.shift();
     }
 
@@ -161,6 +165,7 @@
         if (historyStack.length > 0) {
             let state = historyStack.pop();
             pathData = JSON.parse(state.path); bgOffsetX = state.bgX; bgOffsetY = state.bgY;
+            imageOffsetX = state.imageX ?? bgOffsetX; imageOffsetY = state.imageY ?? bgOffsetY;
             let img = new Image(); img.onload = () => { mCtx.clearRect(0,0,maskCanvas.width, maskCanvas.height); mCtx.drawImage(img, 0, 0); render(); };
             img.src = state.mask; selectedPoints = []; render();
         }
@@ -197,6 +202,9 @@
     canvas.addEventListener('mousedown', (e) => {
         const pos = getMousePos(e);
         if (spacePressed || e.button === 1) { isPanning = true; panStartX = pos.rawX - viewX; panStartY = pos.rawY - viewY; return; }
+        if (backgroundKeyPressed) {
+            saveState(); isMovingBackground = true; dragOriginWorld = { x: pos.worldX, y: pos.worldY }; return;
+        }
         if (e.shiftKey) { saveState(); isMovingLayer = true; dragOriginWorld = { x: pos.worldX, y: pos.worldY }; return; }
 
         if (currentTool === "edit_mask_bucket") {
@@ -235,7 +243,10 @@
     canvas.addEventListener('mousemove', (e) => {
         const pos = getMousePos(e); currentMousePos = pos;
         if (isPanning) { viewX = pos.rawX - panStartX; viewY = pos.rawY - panStartY; } 
-        else if (isMovingLayer) {
+        else if (isMovingBackground) {
+            const dx = pos.worldX - dragOriginWorld.x, dy = pos.worldY - dragOriginWorld.y;
+            imageOffsetX += dx; imageOffsetY += dy; dragOriginWorld = {x: pos.worldX, y: pos.worldY};
+        } else if (isMovingLayer) {
             const dx = pos.worldX - dragOriginWorld.x, dy = pos.worldY - dragOriginWorld.y;
             bgOffsetX += dx; bgOffsetY += dy; dragOriginWorld = {x: pos.worldX, y: pos.worldY};
         } else if (isDraggingNodes) {
@@ -255,13 +266,13 @@
         render();
     });
 
-    window.addEventListener('mouseup', () => { isPanning=false; isMovingLayer=false; isDrawing=false; isDraggingNodes=false; isBoxSelecting=false; render(); });
+    window.addEventListener('mouseup', () => { isPanning=false; isMovingLayer=false; isMovingBackground=false; isDrawing=false; isDraggingNodes=false; isBoxSelecting=false; render(); });
 
     function render() {
         canvas.width = canvas.parentElement.clientWidth; canvas.height = canvas.parentElement.clientHeight;
         ctx.clearRect(0,0,canvas.width,canvas.height); ctx.save(); ctx.translate(viewX, viewY); ctx.scale(scale, scale);
         
-        if (bgImage) { ctx.globalAlpha = 0.5; ctx.drawImage(bgImage, bgOffsetX, bgOffsetY); }
+        if (bgImage) { ctx.globalAlpha = 0.5; ctx.drawImage(bgImage, imageOffsetX, imageOffsetY); }
         ctx.globalAlpha = 0.7; ctx.drawImage(maskCanvas, bgOffsetX, bgOffsetY); ctx.globalAlpha = 1;
         
         pathData.Nodes.forEach(n => {
@@ -337,7 +348,7 @@
     }
 
     document.getElementById('imgInput').onchange = (e) => {
-        const r = new FileReader(); r.onload = (ev) => { bgImage = new Image(); bgImage.onload = () => { maskCanvas.width = bgImage.width; maskCanvas.height = bgImage.height; render(); }; bgImage.src = ev.target.result; }; r.readAsDataURL(e.target.files[0]);
+        const r = new FileReader(); r.onload = (ev) => { bgImage = new Image(); bgImage.onload = () => { maskCanvas.width = bgImage.width; maskCanvas.height = bgImage.height; imageOffsetX = 0; imageOffsetY = 0; render(); }; bgImage.src = ev.target.result; }; r.readAsDataURL(e.target.files[0]);
     };
 
     document.getElementById('pathInput').onchange = (e) => {
@@ -361,7 +372,7 @@
 
     function savePath() { const b = new Blob([JSON.stringify(pathData, null, 4)], {type: "application/json"}); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = "map.path"; a.click(); }
     function saveMask() { const a = document.createElement('a'); a.href = maskCanvas.toDataURL(); a.download = "mask.png"; a.click(); }
-    function revertAll() { if(confirm("Revert?")) { mCtx.clearRect(0,0,maskCanvas.width,maskCanvas.height); pathData.Nodes = []; bgOffsetX=0; bgOffsetY=0; render(); } }
+    function revertAll() { if(confirm("Revert?")) { mCtx.clearRect(0,0,maskCanvas.width,maskCanvas.height); pathData.Nodes = []; bgOffsetX=0; bgOffsetY=0; imageOffsetX=0; imageOffsetY=0; render(); } }
     function startDrag(e, id) { const h = document.getElementById(id); let x=e.clientX, y=e.clientY; const mv=(ev)=>{ h.style.top = (h.offsetTop+(ev.clientY-y)/0.67)+"px"; h.style.left = (h.offsetLeft+(ev.clientX-x)/0.67)+"px"; x=ev.clientX; y=ev.clientY; }; const up=()=>{ document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); }; document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up); }
 
     initUI();
@@ -369,8 +380,21 @@
         e.preventDefault(); const pos = getMousePos(e); const delta = e.deltaY > 0 ? 0.9 : 1.1; const newScale = Math.min(Math.max(0.1, scale * delta), 20);
         viewX = pos.rawX - (pos.rawX - viewX) * (newScale / scale); viewY = pos.rawY - (pos.rawY - viewY) * (newScale / scale); scale = newScale; render();
     }, { passive: false });
-    window.addEventListener('keydown', (e) => { if(e.code==='Space') spacePressed=true; if(e.ctrlKey && e.key==='z') undo(); if(e.key==='Delete') { saveState(); selectedPoints.forEach(p => p.node.Points.splice(p.idx, 1)); selectedPoints=[]; render(); } });
-    window.addEventListener('keyup', (e) => { if(e.code==='Space') spacePressed=false; });
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') { spacePressed = true; e.preventDefault(); }
+        if (e.key.toLowerCase() === 'b' && !e.repeat) { backgroundKeyPressed = true; canvas.style.cursor = 'move'; }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+        if (e.key === 'Delete') { saveState(); selectedPoints.forEach(p => p.node.Points.splice(p.idx, 1)); selectedPoints=[]; render(); }
+    });
+    window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space') spacePressed = false;
+        if (e.key.toLowerCase() === 'b') { backgroundKeyPressed = false; canvas.style.cursor = 'crosshair'; }
+    });
+    window.addEventListener('blur', () => {
+        spacePressed = false; backgroundKeyPressed = false;
+        isMovingBackground = false; isMovingLayer = false; isPanning = false;
+        canvas.style.cursor = 'crosshair'; render();
+    });
 </script>
 </body>
 </html>
